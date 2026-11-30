@@ -7,7 +7,7 @@ function show(j){
   var b=document.getElementById('rec');
   b.className=rec?'on':'';
   b.textContent=rec?'■ '+mmss(j.elapsed_s):'● Rec';
-  document.getElementById('note').textContent=rec?(j.size||'recording'):'';
+  document.getElementById('note').textContent=rec?(j.size||'recording'):((j&&j.error)||'');
   if(rec)liveOff(); else liveOn();
   if(rec&&!poll)poll=setInterval(function(){fetch('/record').then(r=>r.json()).then(show);},1000);
   if(!rec&&poll){clearInterval(poll);poll=null;}

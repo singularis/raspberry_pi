@@ -37,22 +37,69 @@ func lockRect() image.Rectangle {
 // still clears five 22px rows, which end at y=146.
 const gpuSide = 64
 
-// gpuWordPx is the drawn advance of WINDOWS and LINUX. measureGPUWords fills
-// it from the largest face that still leaves 8px of padding on each word.
+// gpuWordPx is the drawn advance of WINDOWS and LINUX. backupWordPx is the
+// wider line of Wake/GPU and Run/backup. measureControlWords fills both from
+// the largest face that still leaves 8px of padding on each button.
 var gpuWordPx struct{ win, lin int }
+var backupWordPx struct{ run, wake int }
 
-func measureGPUWords(f *faces) {
+func measureControlWords(f *faces) {
 	usable := gpuOsUsable()
 	for _, face := range []font.Face{f.sans22, f.sans20, f.sans17} {
 		w := font.MeasureString(face, "WINDOWS").Ceil()
 		l := font.MeasureString(face, "LINUX").Ceil()
 		if w+l+16 <= usable {
 			gpuWordPx.win, gpuWordPx.lin = w, l
+			break
+		}
+	}
+	if gpuWordPx.win < 1 {
+		gpuWordPx.win = font.MeasureString(f.sans17, "WINDOWS").Ceil()
+		gpuWordPx.lin = font.MeasureString(f.sans17, "LINUX").Ceil()
+	}
+	for _, face := range []font.Face{f.sans22, f.sans20, f.sans17} {
+		run := labelPx(face, "Run backup")
+		wake := labelPx(face, "Wake GPU")
+		if run+wake+16 <= usable {
+			backupWordPx.run, backupWordPx.wake = run, wake
 			return
 		}
 	}
-	gpuWordPx.win = font.MeasureString(f.sans17, "WINDOWS").Ceil()
-	gpuWordPx.lin = font.MeasureString(f.sans17, "LINUX").Ceil()
+	backupWordPx.run = labelPx(f.sans17, "Run backup")
+	backupWordPx.wake = labelPx(f.sans17, "Wake GPU")
+}
+
+func labelPx(face font.Face, label string) int {
+	lines := buttonLines(label)
+	if len(lines) == 0 {
+		return font.MeasureString(face, label).Ceil()
+	}
+	w := 0
+	for _, ln := range lines {
+		if n := font.MeasureString(face, ln).Ceil(); n > w {
+			w = n
+		}
+	}
+	return w
+}
+
+func splitPad(usable, leftPx, rightPx int) (leftW, rightW int) {
+	extra := usable - leftPx - rightPx
+	leftW = leftPx + extra/2
+	if extra < 0 {
+		leftW = usable * leftPx / (leftPx + rightPx)
+	}
+	if leftW < 1 {
+		leftW = 1
+	}
+	if leftW > usable-1 {
+		leftW = usable - 1
+	}
+	return leftW, usable - leftW
+}
+
+func bigButtons(id string) bool {
+	return id == "gpu" || id == "backup"
 }
 
 func gpuOsUsable() int {
@@ -125,17 +172,7 @@ func pageActionButtons(id string, n int) []image.Rectangle {
 		if winPx < 1 || linPx < 1 {
 			winPx, linPx = 99, 58
 		}
-		extra := usable - winPx - linPx
-		winW := winPx + extra/2
-		if extra < 0 {
-			winW = usable * winPx / (winPx + linPx)
-		}
-		if winW < 1 {
-			winW = 1
-		}
-		if winW > usable-1 {
-			winW = usable - 1
-		}
+		winW, _ := splitPad(usable, winPx, linPx)
 		windows := image.Rect(rowLeft, lock.Min.Y, rowLeft+winW, lock.Max.Y)
 		linux := image.Rect(windows.Max.X+gap, lock.Min.Y, rowRight, lock.Max.Y)
 		out := make([]image.Rectangle, n)
@@ -155,17 +192,23 @@ func pageActionButtons(id string, n int) []image.Rectangle {
 		return nil
 	}
 	if id == "backup" {
-		// Wake GPU shares the lock row. Run backup sits to its left.
-		// The text then runs down to that row instead of stopping a band early.
-		lock := lockRect()
+		// Same row as WINDOWS and LINUX: 64px tall, on the 64px lock.
+		// Run backup is the wider word, so it takes the left. Wake sits on the lock.
+		lock := gpuLockRect()
 		gap := 6
-		wakeW := 132
-		wake := image.Rect(lock.Min.X-gap-wakeW, lock.Min.Y, lock.Min.X-gap, lock.Max.Y)
-		run := image.Rect(8, lock.Min.Y, wake.Min.X-gap, lock.Max.Y)
+		rowLeft := 8
+		rowRight := lock.Min.X - gap
+		usable := rowRight - rowLeft - gap
+		runPx, wakePx := backupWordPx.run, backupWordPx.wake
+		if runPx < 1 || wakePx < 1 {
+			runPx, wakePx = 90, 67
+		}
+		runW, _ := splitPad(usable, runPx, wakePx)
+		run := image.Rect(rowLeft, lock.Min.Y, rowLeft+runW, lock.Max.Y)
+		wake := image.Rect(run.Max.X+gap, lock.Min.Y, rowRight, lock.Max.Y)
 		out := make([]image.Rectangle, n)
-		// Actions are wake, then backup. Draw backup on the left, wake next to the lock.
 		if n == 1 {
-			out[0] = image.Rect(8, lock.Min.Y, lock.Min.X-gap, lock.Max.Y)
+			out[0] = image.Rect(rowLeft, lock.Min.Y, rowRight, lock.Max.Y)
 			return out
 		}
 		out[0] = wake

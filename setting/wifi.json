@@ -1,12 +1,21 @@
 {
   "iface": "wlan0",
   "router": "192.168.0.1",
+  "ssid": "dante",
   "ping_count": 3,
   "ping_wait_s": 3,
-  "max_fails": 3,
+  "max_fails": 5,
   "reboot_cooldown_s": 1800,
   "state_dir": "/var/lib/wifi-watchdog",
-  "timer": "every 5 min, 2 min after boot",
+  "events_log": "/var/lib/wifi-watchdog/events.log",
+  "timer": "every 2 min, 2 min after boot",
+  "escalation": [
+    "fail 1: log only (SSID visible + throttled)",
+    "fail 2: bounce wlan0",
+    "fail 3: restart NetworkManager",
+    "fail 4: reload brcmfmac",
+    "fail 5+: reboot (30 min cooldown)"
+  ],
   "install": "./setting/install_wifi_watchdog.sh",
   "service": "wifi-watchdog.service",
   "script": "setting/wifi_watchdog.sh"

@@ -177,7 +177,7 @@ func (a *App) paintHome(ink color.Color) {
 
 func (a *App) lockBox() image.Rectangle {
 	if a.Screen == scrDetail {
-		if t := a.cur(); t != nil && t.ID == "gpu" {
+		if t := a.cur(); t != nil && bigButtons(t.ID) {
 			return gpuLockRect()
 		}
 	}
@@ -449,7 +449,7 @@ func (a *App) paintAction(r image.Rectangle, act Action) {
 		border(a.Img, r, color.RGBA{255, 255, 255, 255})
 	}
 	white := color.RGBA{255, 255, 255, 255}
-	face := a.actionFace(act.Label, r.Dx()-8)
+	face := a.actionFace(act.Label, r.Dx()-8, r.Dy())
 	lines := buttonLines(act.Label)
 	if r.Dy() < faceH(a.F.sans20)*2 || len(lines) <= 1 {
 		a.put(face, act.Label, r.Inset(2), white, true)
@@ -466,10 +466,21 @@ func (a *App) paintAction(r image.Rectangle, act Action) {
 	a.put(face, lines[1], image.Rect(r.Min.X+4, y, r.Max.X-4, y+h), white, true)
 }
 
-func (a *App) actionFace(label string, width int) font.Face {
-	// Largest face that fits the measured button. Windows and Linux stay on the same size.
+func (a *App) actionFace(label string, width, height int) font.Face {
+	// A tall button wraps onto two lines, so the face is sized to the longer line.
+	samples := []string{label}
+	if lines := buttonLines(label); len(lines) > 1 && height >= faceH(a.F.sans20)*2 {
+		samples = lines
+	}
 	for _, face := range []font.Face{a.F.sans22, a.F.sans20, a.F.sans17, a.F.sans11} {
-		if font.MeasureString(face, label).Ceil() <= width {
+		ok := true
+		for _, s := range samples {
+			if font.MeasureString(face, s).Ceil() > width {
+				ok = false
+				break
+			}
+		}
+		if ok {
 			return face
 		}
 	}
@@ -818,9 +829,9 @@ func (a *App) hit(x, y int) string {
 		}
 	case scrDetail:
 		t := a.cur()
-		if t != nil && t.ID == "gpu" {
-			// The four controls are the drawn rectangles. The wide lock corner
-			// used to sit on top of LINUX and eat the tap.
+		if t != nil && bigButtons(t.ID) {
+			// The controls are the drawn rectangles. The wide lock corner
+			// used to sit on top of the button beside it and eat the tap.
 			if a.Page < len(t.Pages) {
 				acts := t.Pages[a.Page].Actions
 				btns := pageActionButtons(t.ID, len(acts))
@@ -836,7 +847,7 @@ func (a *App) hit(x, y int) string {
 		} else if p.In(lockHit()) {
 			return "lock"
 		}
-		if t != nil && t.ID != "gpu" && a.Page < len(t.Pages) {
+		if t != nil && !bigButtons(t.ID) && a.Page < len(t.Pages) {
 			acts := t.Pages[a.Page].Actions
 			btns := pageActionButtons(t.ID, len(acts))
 			for i, act := range acts {
@@ -848,7 +859,7 @@ func (a *App) hit(x, y int) string {
 				}
 			}
 		}
-		if (t == nil || t.ID != "gpu") && p.In(lockHit()) {
+		if (t == nil || !bigButtons(t.ID)) && p.In(lockHit()) {
 			return "lock"
 		}
 		// The drawn header is 34px. A finger lands below it.
@@ -954,6 +965,12 @@ func tileCap(t Tile) string {
 	case "off":
 		return "off"
 	case "busy":
+		// Blue is only the tile color. On Windows the caption stays the watts.
+		if t.ID == "gpu" {
+			if w := strings.TrimSpace(t.L2); len(w) > 1 && w[0] >= '0' && w[0] <= '9' && strings.HasSuffix(w, "W") {
+				return w
+			}
+		}
 		return "busy"
 	}
 	c := shortWord(t.Cap)

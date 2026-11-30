@@ -87,11 +87,15 @@ journalctl -u flask_camera.service -f
 
 Keeps the Pi on the LAN when WiFi drops (common on Pi Zero W).
 
-Every **5 minutes** it pings the router. If unreachable:
+Every **2 minutes** it pings the router. If unreachable it logs whether the SSID is visible and the Pi's throttled flags, then escalates:
 
-1. Bounce `wlan0` (`nmcli` disconnect/connect)
-2. Restart NetworkManager
-3. After 3 failed cycles (~15 min): reboot (30 min cooldown)
+1. Fail 1: log only
+2. Fail 2: bounce `wlan0` (`nmcli` disconnect/connect)
+3. Fail 3: restart NetworkManager
+4. Fail 4: reload WiFi driver (`brcmfmac`)
+5. Fail 5+: reboot (30 min cooldown)
+
+Events are also appended to `/var/lib/wifi-watchdog/events.log`.
 
 ```bash
 ./setting/install_wifi_watchdog.sh

@@ -13,6 +13,7 @@ import json
 import os
 import selectors
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -42,7 +43,11 @@ _rec_f = None
 _rec_path = None
 _rec_t0 = None
 _rec_timer = None
+_rec_err = None
+_rec_stopping = False
+_rec_lock = threading.Lock()
 _cam = None
+_KEEP = 64 * 1024 * 1024  # leave room so a full card can still close the clip
 
 
 def _wait_encoder(timeout=120):
@@ -72,6 +77,36 @@ class JpegBuf:
             self.ready.notify_all()
 
 
+def _disk_free():
+    try:
+        return shutil.disk_usage(CLIPS).free
+    except OSError:
+        return 0
+
+
+def _shut(fh):
+    """Close even when flush raises ENOSPC. A failed flush leaves the handle open."""
+    if fh is None or fh.closed:
+        return
+    try:
+        fh.flush()
+    except OSError as exc:
+        print("[rec] flush", exc, flush=True)
+    if fh.closed:
+        return
+    raw = getattr(fh, "raw", None)
+    if raw is not None and not raw.closed:
+        try:
+            raw.close()
+        except OSError as exc:
+            print("[rec] close", exc, flush=True)
+    if not fh.closed:
+        try:
+            fh.close()
+        except OSError as exc:
+            print("[rec] close", exc, flush=True)
+
+
 class RecFile:
     def __init__(self, path):
         self.j = open(path, "wb", buffering=64 * 1024)
@@ -86,17 +121,16 @@ class RecFile:
         if self.n >= 8:
             self.flush()
             self.n = 0
+            if _disk_free() < _KEEP:
+                raise OSError(28, "No space left on device")
 
     def flush(self):
         self.j.flush()
         self.t.flush()
 
     def close(self):
-        if self.j.closed:
-            return
-        self.flush()
-        self.j.close()
-        self.t.close()
+        _shut(self.j)
+        _shut(self.t)
 
 
 _buf = JpegBuf()
@@ -426,9 +460,25 @@ def _idle_off():
         _idle = None
 
 
+def _ask_stop():
+    """Encoder thread must not call rec_off. rec_off joins that thread."""
+    global _rec_stopping
+    if _rec_stopping or _rec_f is None:
+        return
+    _rec_stopping = True
+    threading.Thread(target=rec_off, daemon=True).start()
+
+
 def _on_jpeg(data):
+    global _rec_err
     if _mode == "record" and _rec_f is not None:
-        _rec_f.write(data)
+        try:
+            _rec_f.write(data)
+        except OSError as exc:
+            print("[rec] write", exc, flush=True)
+            if getattr(exc, "errno", None) == 28:
+                _rec_err = "disk full"
+            _ask_stop()
     else:
         _buf.write(data)
 
@@ -465,9 +515,10 @@ def _end_file():
         _rec_timer.cancel()
         _rec_timer = None
     path = _rec_path
-    if _rec_f:
-        _rec_f.close()
+    rec = _rec_f
     _rec_f = _rec_path = _rec_t0 = None
+    if rec:
+        rec.close()
     if not path:
         return
     try:
@@ -500,8 +551,12 @@ def cam_stop(force=False):
 
 
 def rec_begin():
-    global _rec_f, _rec_path, _rec_t0, _rec_timer
+    global _rec_f, _rec_path, _rec_t0, _rec_timer, _rec_err
     os.makedirs(CLIPS, exist_ok=True)
+    if _disk_free() < _KEEP:
+        _rec_err = "disk full"
+        raise OSError(28, "No space left on device")
+    _rec_err = None
     path = os.path.join(CLIPS, datetime.now().strftime("clip_%Y%m%d_%H%M%S.mjpg"))
     _rec_f, _rec_path, _rec_t0 = RecFile(path), path, time.time()
 
@@ -517,13 +572,26 @@ def rec_begin():
 
 
 def rec_off():
-    if _cam and _cam.enc:
-        _cam.enc.stop()
-        _cam.enc = None
-    with _lock:
-        _end_file()
-    cam_start("live")
-    _later_stop()
+    global _rec_stopping
+    with _rec_lock:
+        try:
+            if not _rec() and _mode != "record":
+                return
+            enc = None
+            if _cam and _cam.enc:
+                enc = _cam.enc
+                _cam.enc = None
+            with _lock:
+                _end_file()
+            if enc:
+                enc.stop()
+            try:
+                cam_start("live")
+            except Exception as exc:
+                print("[cam] live after rec", exc, flush=True)
+            _later_stop()
+        finally:
+            _rec_stopping = False
 
 
 def _wait_jpeg(wait_s):
@@ -596,6 +664,7 @@ def _status():
         "max_s": 1800,
         "size": f"{LIVE[0]}x{LIVE[1]}" if _rec() else None,
         "file": os.path.basename(_rec_path) if _rec_path else None,
+        "error": _rec_err,
     }
 
 
@@ -1185,12 +1254,16 @@ class Handler(BaseHTTPRequestHandler):
     def _record(self, on):
         if on in ("1", "true", "on"):
             if not _rec():
-                rec_begin()
                 try:
-                    cam_start("record")
-                except Exception as exc:
-                    print("[rec] start failed", exc)
-                    cam_stop(True)
+                    rec_begin()
+                except OSError as exc:
+                    print("[rec] start failed", exc, flush=True)
+                else:
+                    try:
+                        cam_start("record")
+                    except Exception as exc:
+                        print("[rec] start failed", exc, flush=True)
+                        cam_stop(True)
         elif on in ("0", "false", "off"):
             rec_off()
         self._json(_status())

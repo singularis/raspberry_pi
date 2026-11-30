@@ -132,6 +132,58 @@ func TestGpuButtonsStaySmall(t *testing.T) {
 	}
 }
 
+func TestWindowsHomeShowsPower(t *testing.T) {
+	on := Tile{ID: "gpu", State: "busy", Big: "74C", L2: "304W"}
+	if tileCap(on) != "304W" {
+		t.Fatalf("caption %q", tileCap(on))
+	}
+	switching := Tile{ID: "gpu", State: "busy", Big: "...", L2: "starting"}
+	if tileCap(switching) != "busy" {
+		t.Fatalf("switch caption %q", tileCap(switching))
+	}
+}
+
+func TestBackupButtonsMatchGpuRow(t *testing.T) {
+	day := time.Date(2026, 9, 26, 15, 43, 0, 0, time.UTC)
+	a := boot(t, day, baseSnap())
+	tap(a, "tile:5")
+	if a.Screen != scrDetail || a.cur().ID != "backup" {
+		t.Fatalf("backup screen %s", a.Screen)
+	}
+	btns := pageActionButtons("backup", 2)
+	lock := gpuLockRect()
+	if btns[0].Min.Y != lock.Min.Y || btns[1].Min.Y != lock.Min.Y {
+		t.Fatalf("row %v lock %v", btns, lock)
+	}
+	if btns[0].Dy() != gpuSide || btns[1].Dy() != gpuSide || lock.Dx() != gpuSide {
+		t.Fatalf("size wake %v run %v lock %v", btns[0], btns[1], lock)
+	}
+	if btns[0].Dx() < backupWordPx.wake+8 || btns[1].Dx() < backupWordPx.run+8 {
+		t.Fatalf("wake %dpx word %d, run %dpx word %d", btns[0].Dx(), backupWordPx.wake, btns[1].Dx(), backupWordPx.run)
+	}
+	if btns[1].Min.X != 8 || btns[0].Max.X != lock.Min.X-6 {
+		t.Fatalf("position %v", btns)
+	}
+	if a.hit(btns[0].Min.X+4, btns[0].Min.Y+4) != "act:wake" {
+		t.Fatal("wake")
+	}
+	if a.hit(btns[1].Min.X+4, btns[1].Min.Y+4) != "act:backup" {
+		t.Fatal("run")
+	}
+	if a.hit(lock.Min.X+4, lock.Min.Y+4) != "lock" {
+		t.Fatal("lock")
+	}
+	seen := map[string]bool{}
+	for _, b := range a.boxes {
+		seen[b.S] = true
+	}
+	for _, word := range []string{"Run", "backup", "Wake", "GPU"} {
+		if !seen[word] {
+			t.Fatalf("missing %q", word)
+		}
+	}
+}
+
 func TestEarlyOkSendsWindows(t *testing.T) {
 	day := time.Date(2026, 9, 26, 15, 43, 0, 0, time.UTC)
 	a := boot(t, day, baseSnap())

@@ -113,7 +113,7 @@ func newApp(now time.Time) *App {
 		NightTo:   7,
 		Notes:     make(chan string, 4),
 	}
-	measureGPUWords(a.F)
+	measureControlWords(a.F)
 	a.paint()
 	return a
 }
