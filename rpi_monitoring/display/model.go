@@ -5,19 +5,19 @@ import "encoding/json"
 // View model from the collector. The Pi draws this and does not interpret metrics.
 
 type Snapshot struct {
-	Schema   int     `json:"schema"`
-	TS       string  `json:"ts"`
-	NextInS  int     `json:"next_in_s"`
-	TempOut       string  `json:"temp_out,omitempty"`
-	TempIn        string  `json:"temp_in,omitempty"`
-	Humidity      string  `json:"humidity,omitempty"`
-	Pressure      string  `json:"pressure,omitempty"`
+	Schema            int     `json:"schema"`
+	TS                string  `json:"ts"`
+	NextInS           int     `json:"next_in_s"`
+	TempOut           string  `json:"temp_out,omitempty"`
+	TempIn            string  `json:"temp_in,omitempty"`
+	Humidity          string  `json:"humidity,omitempty"`
+	Pressure          string  `json:"pressure,omitempty"`
 	WeatherLevel      string  `json:"weather_level,omitempty"`
 	WeatherAlert      string  `json:"weather_alert,omitempty"`
 	WeatherHumLevel   string  `json:"weather_hum_level,omitempty"`
 	WeatherPressLevel string  `json:"weather_press_level,omitempty"`
-	Sensor        *Sensor `json:"sensor,omitempty"`
-	Summary  struct {
+	Sensor            *Sensor `json:"sensor,omitempty"`
+	Summary           struct {
 		Warn  int    `json:"warn"`
 		Crit  int    `json:"crit"`
 		Worst string `json:"worst"`
@@ -27,10 +27,10 @@ type Snapshot struct {
 
 // Sensor is the BME680 in the room. TempOut stays the outdoor forecast.
 type Sensor struct {
-	Temp     string `json:"temp,omitempty"`
-	Humidity string `json:"humidity,omitempty"`
-	Pressure string `json:"pressure,omitempty"`
-	Gas      string `json:"gas,omitempty"`
+	Temp       string `json:"temp,omitempty"`
+	Humidity   string `json:"humidity,omitempty"`
+	Pressure   string `json:"pressure,omitempty"`
+	Gas        string `json:"gas,omitempty"`
 	Level      string `json:"level,omitempty"`
 	HumLevel   string `json:"hum_level,omitempty"`
 	PressLevel string `json:"press_level,omitempty"`
@@ -134,4 +134,5 @@ type Camera struct {
 	Note      string `json:"note"`
 	Error     string `json:"error"`
 	Phase     string `json:"phase"` // idle, starting, recording, stopping, saved, error
+	Mode      string `json:"mode"`  // audio, av, or empty
 }

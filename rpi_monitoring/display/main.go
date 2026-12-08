@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -75,17 +76,28 @@ func runDevice(url string, refresh time.Duration) {
 		default:
 		}
 	}
-	a.LocalCam = func(on bool) error {
-		v := "0"
-		if on {
-			v = "1"
+	a.LocalCam = func(mode string) error {
+		u := "http://127.0.0.1:8080/record?on=0"
+		if mode == "audio" || mode == "av" {
+			u = "http://127.0.0.1:8080/record?on=1&kind=" + mode
 		}
-		resp, err := http.Get("http://127.0.0.1:8080/record?on=" + v)
+		client := http.Client{Timeout: 12 * time.Second}
+		resp, err := client.Get(u)
 		if err != nil {
 			return err
 		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
 		if resp.StatusCode >= 300 {
+			var st struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(body, &st) == nil && st.Error != "" {
+				return fmt.Errorf("%s", st.Error)
+			}
+			if mode == "audio" || mode == "av" {
+				return fmt.Errorf("no mic")
+			}
 			return fmt.Errorf("camera %d", resp.StatusCode)
 		}
 		return nil

@@ -702,6 +702,7 @@ def assemble():
             "recording": bool(cam.get("recording")),
             "elapsed_s": cam.get("elapsed_s") or 0,
             "file": cam.get("file"),
+            "mode": cam.get("mode") or "",
             "sd": (str(pi.get("sd_free_mb")) + "M") if pi.get("sd_free_mb") is not None else None,
         },
         "weather": weather(),
@@ -1143,6 +1144,54 @@ def openclaw_report():
         extra["vram_total_mb"] = _num(4)
     lines, ok = claw_lines(health, status)
     return lines, ok, extra
+
+
+PI_RECORD = os.environ.get("PI_RECORD_URL", "http://192.168.0.89:8080/record")
+
+
+def remember_pi_camera(status):
+    if not isinstance(status, dict):
+        return
+    with _pi_mu:
+        body = _pi.get("body")
+        if not body:
+            return
+        body = dict(body)
+        cam = dict(body.get("camera") or {})
+        cam.update({
+            "recording": bool(status.get("recording")),
+            "elapsed_s": status.get("elapsed_s") or 0,
+            "mode": status.get("mode") or "",
+            "file": status.get("file"),
+            "error": status.get("error"),
+        })
+        body["camera"] = cam
+        _pi["body"] = body
+
+
+def pi_record(action, snap):
+    """Audio is mic only. Records is mic plus the picture. The same button stops it."""
+    mode = ""
+    for t in (snap or {}).get("tiles") or []:
+        if t.get("id") != "camera":
+            continue
+        cam = t.get("camera") or {}
+        if cam.get("recording"):
+            mode = cam.get("mode") or "av"
+    if action == "cam_audio":
+        on, kind = ("0", "") if mode == "audio" else ("1", "audio")
+    elif action == "cam_records":
+        on, kind = ("0", "") if mode == "av" else ("1", "av")
+    else:
+        return None
+    url = PI_RECORD + "?on=" + on
+    if kind:
+        url += "&kind=" + kind
+    r = httpx.get(url, timeout=12)
+    r.raise_for_status()
+    status = r.json()
+    remember_pi_camera(status)
+    return status
 
 
 def fire(action):

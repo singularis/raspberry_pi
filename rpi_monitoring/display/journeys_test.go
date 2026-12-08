@@ -410,15 +410,15 @@ func TestJourneys(t *testing.T) {
 	tap(a, "cancel")
 	tap(a, "back")
 
-	// J14 camera start/stop
+	// J14 camera audio / records
 	tap(a, "tile:7")
-	tap(a, "start")
-	if a.Snap.Tiles[7].Camera == nil || !a.Snap.Tiles[7].Camera.Recording {
+	tap(a, "records")
+	if a.Snap.Tiles[7].Camera == nil || !a.Snap.Tiles[7].Camera.Recording || a.Snap.Tiles[7].Camera.Mode != "av" {
 		t.Fatal("J14 not recording")
 	}
 	save("J14_rec", a)
 	tap(a, "back")
-	if !a.recording() {
+	if a.recWord() != "REC" {
 		t.Fatal("J14 pill")
 	}
 	tap(a, "tile:7")
@@ -426,6 +426,11 @@ func TestJourneys(t *testing.T) {
 	if a.Snap.Tiles[7].Camera.Recording {
 		t.Fatal("J14 still recording")
 	}
+	tap(a, "audio")
+	if a.Snap.Tiles[7].Camera.Mode != "audio" || a.recWord() != "AUD" {
+		t.Fatal("J14 audio")
+	}
+	tap(a, "stop")
 
 	// J18 summary opens worst
 	a = boot(t, day, mockSet()["home_mixed"])

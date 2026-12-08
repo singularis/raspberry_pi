@@ -503,18 +503,80 @@ def _backup_tile(bak):
     return tile("backup", "BACKUP", st, big, cap=cap, l2=bak.get("next") or "", l3="archive " + (bak.get("archive") or "--"), pages=pages)
 
 
+def _cam_actions(rec, mode):
+    audio_on = rec and mode == "audio"
+    av_on = rec and mode == "av"
+    return [
+        {
+            "id": "cam_audio",
+            "label": "Stop audio" if audio_on else "Audio",
+            "enabled": True,
+            "color": "red" if audio_on else "green",
+            "hint": "Stops the clip." if audio_on else "Mic only. The picture stays on.",
+        },
+        {
+            "id": "cam_records",
+            "label": "Stop records" if av_on else "Records",
+            "enabled": True,
+            "color": "red" if av_on else "green",
+            "hint": "Stops the clip." if av_on else "Mic and picture. The live picture pauses.",
+        },
+    ]
+
+
 def _camera_tile(cam):
     rec = bool(cam.get("recording"))
+    mode = cam.get("mode") or ""
+    big = "ready"
+    if rec and mode == "audio":
+        big = "AUD"
+    elif rec:
+        big = "REC"
     return tile(
         "camera", "CAMERA",
         "crit" if rec else "idle",
-        "REC" if rec else "ready",
+        big,
         cap=("elapsed " + str(cam.get("elapsed_s") or 0) + "s") if rec else "SD " + (cam.get("sd") or "--"),
         l2=cam.get("file") or "",
         l3="",
         screen="camera",
-        camera={"recording": rec, "elapsed_s": cam.get("elapsed_s") or 0, "max_s": 1800, "phase": "recording" if rec else "idle"},
+        pages=[{"rows": [], "actions": _cam_actions(rec, mode)}],
+        camera={
+            "recording": rec,
+            "elapsed_s": cam.get("elapsed_s") or 0,
+            "max_s": 1800,
+            "phase": "recording" if rec else "idle",
+            "mode": mode,
+        },
     )
+
+
+def stamp_camera(body, status):
+    """Patch the cached view after a record button, before the next health poll."""
+    if not body or not isinstance(status, dict):
+        return
+    rec = bool(status.get("recording"))
+    mode = status.get("mode") or ""
+    elapsed = status.get("elapsed_s") or 0
+    for t in body.get("tiles") or []:
+        if t.get("id") != "camera":
+            continue
+        t["camera"] = {
+            "recording": rec,
+            "elapsed_s": elapsed,
+            "max_s": 1800,
+            "phase": "recording" if rec else "idle",
+            "mode": mode,
+        }
+        t["state"] = "crit" if rec else "idle"
+        t["big"] = "AUD" if rec and mode == "audio" else ("REC" if rec else "ready")
+        t["l2"] = status.get("file") or ""
+        if rec:
+            t["cap"] = "elapsed " + str(elapsed) + "s"
+        pages = t.get("pages") or [{}]
+        pages[0]["actions"] = _cam_actions(rec, mode)
+        t["pages"] = pages
+        return
 
 
 def _lvl_high(v, warn, crit):

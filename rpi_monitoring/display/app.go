@@ -78,13 +78,15 @@ type App struct {
 	Action   *Action
 	ArmedAt  time.Duration
 	OkHeld   bool
-	LocalCam func(on bool) error
+	LocalCam func(mode string) error
 
 	NightFrom, NightTo int
 	ThemeNight         bool
 	Locked             bool
 	RecBase            int
 	RecAt              time.Duration
+	RecMode            string
+	RecLocalUntil      time.Duration
 	view               string
 	boxes              []inkBox
 
@@ -259,6 +261,7 @@ func (a *App) setSnap(s *Snapshot, err error) {
 	a.Fails = 0
 	a.Snap = s
 	a.LastOK = a.Mono
+	a.keepLocalRec()
 	a.keepHold()
 	if a.Screen == scrConnecting || a.Screen == scrBang || a.Screen == scrBoot || a.Screen == scrGrey {
 		a.goHome()
@@ -275,11 +278,83 @@ func (a *App) noteRec() {
 	for i := range a.Snap.Tiles {
 		c := a.Snap.Tiles[i].Camera
 		if c != nil && c.Recording {
+			if c.Mode == "audio" || c.Mode == "av" {
+				a.RecMode = c.Mode
+			}
 			a.RecBase = c.ElapsedS
 			a.RecAt = a.Mono
 			return
 		}
 	}
+	a.RecMode = ""
+}
+
+// keepLocalRec holds a tap for a few minutes. The collector learns about a
+// clip from the Pi's health poll, which can be a minute behind.
+func (a *App) keepLocalRec() {
+	if a.Snap == nil {
+		return
+	}
+	for i := range a.Snap.Tiles {
+		t := &a.Snap.Tiles[i]
+		c := t.Camera
+		if c == nil {
+			continue
+		}
+		if a.Mono > a.RecLocalUntil {
+			if c.Recording && (c.Mode == "audio" || c.Mode == "av") {
+				a.RecMode = c.Mode
+			}
+			return
+		}
+		if a.RecMode == "" {
+			c.Recording = false
+			c.Mode = ""
+			c.Phase = "idle"
+			if t.Big == "REC" || t.Big == "AUD" {
+				t.Big = "ready"
+			}
+			if t.State == "crit" {
+				t.State = "idle"
+			}
+			return
+		}
+		el := 0
+		if a.RecAt > 0 {
+			el = int((a.Mono - a.RecAt) / time.Second)
+		}
+		c.Recording = true
+		c.Mode = a.RecMode
+		c.Phase = "recording"
+		c.ElapsedS = el
+		t.State = "crit"
+		if a.RecMode == "audio" {
+			t.Big = "AUD"
+		} else {
+			t.Big = "REC"
+		}
+		return
+	}
+}
+
+func (a *App) recMode() string {
+	if a.Snap != nil {
+		for _, t := range a.Snap.Tiles {
+			if t.Camera != nil && t.Camera.Recording {
+				if t.Camera.Mode == "audio" || t.Camera.Mode == "av" {
+					return t.Camera.Mode
+				}
+				if a.RecMode == "audio" || a.RecMode == "av" {
+					return a.RecMode
+				}
+				return "av"
+			}
+		}
+	}
+	if a.Mono <= a.RecLocalUntil {
+		return a.RecMode
+	}
+	return ""
 }
 
 func (a *App) camElapsed() int {
@@ -332,6 +407,7 @@ func (a *App) pointerUp(x, y int) {
 		a.paint()
 		return
 	}
+	beep()
 	a.tap(id)
 	a.paint()
 }
@@ -673,32 +749,57 @@ func (a *App) cameraTap(id string) {
 	switch id {
 	case "back":
 		a.goHome()
-	case "start":
+	case "audio", "records":
+		mode := "av"
+		if id == "audio" {
+			mode = "audio"
+		}
 		if a.LocalCam != nil {
-			if err := a.LocalCam(true); err != nil {
+			if err := a.LocalCam(mode); err != nil {
 				a.toast(err.Error())
 				return
 			}
 		}
-		if cam != nil && cam.Camera != nil {
-			cam.Camera.Recording = true
-			cam.Camera.Phase = "recording"
-			cam.Camera.ElapsedS = 0
-			cam.State = "crit"
+		a.markRec(cam, mode)
+		if mode == "audio" {
+			a.toast("audio")
+		} else {
+			a.toast("records")
 		}
-		a.RecBase = 0
-		a.RecAt = a.Mono
-		a.toast("Starting...")
 	case "stop":
 		if a.LocalCam != nil {
-			_ = a.LocalCam(false)
+			_ = a.LocalCam("")
 		}
+		a.RecMode = ""
+		a.RecLocalUntil = a.Mono + 3*time.Minute
 		if cam != nil && cam.Camera != nil {
 			cam.Camera.Recording = false
+			cam.Camera.Mode = ""
 			cam.Camera.Phase = "saved"
 			cam.State = "idle"
+			cam.Big = "ready"
 		}
-		a.toast("clip saved")
+		a.toast("saved")
+	}
+}
+
+func (a *App) markRec(cam *Tile, mode string) {
+	a.RecMode = mode
+	a.RecLocalUntil = a.Mono + 3*time.Minute
+	a.RecBase = 0
+	a.RecAt = a.Mono
+	if cam == nil || cam.Camera == nil {
+		return
+	}
+	cam.Camera.Recording = true
+	cam.Camera.Mode = mode
+	cam.Camera.Phase = "recording"
+	cam.Camera.ElapsedS = 0
+	cam.State = "crit"
+	if mode == "audio" {
+		cam.Big = "AUD"
+	} else {
+		cam.Big = "REC"
 	}
 }
 

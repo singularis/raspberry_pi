@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LCD monitor</title>
-<link rel="stylesheet" href="/static/style.css?v=14">
+<link rel="stylesheet" href="/static/style.css?v=15">
 </head>
 <body>
 <main class="page">
@@ -118,8 +118,9 @@ function paint() {
     });
     if (t.camera) {
       const rec = !!t.camera.recording;
+      const mode = t.camera.mode || "";
       const camRows = [
-        ["recording", rec ? "yes" : "no", rec ? "busy" : "ok"],
+        ["recording", rec ? (mode === "audio" ? "audio" : "records") : "no", rec ? "busy" : "ok"],
         ["phase", t.camera.phase || "idle", "ok"]
       ];
       if (rec) {
@@ -180,7 +181,7 @@ function paintActions() {
     where.textContent = row.tile;
     const body = document.createElement("p");
     const confirm = act.confirm || {};
-    let sentence = confirm.body || confirm.title || "";
+    let sentence = confirm.body || confirm.title || act.hint || "";
     if (!act.enabled && act.why) sentence = (sentence ? sentence + " " : "") + "(" + act.why + ")";
     body.textContent = sentence;
     text.appendChild(where);
@@ -228,9 +229,11 @@ function markWorking(id) {
 }
 
 function run(act) {
-  const title = (act.confirm && act.confirm.title) || act.label;
-  const body = (act.confirm && act.confirm.body) || "";
-  if (!window.confirm(body ? title + "\n\n" + body : title)) return;
+  if (act.confirm) {
+    const title = act.confirm.title || act.label;
+    const body = act.confirm.body || "";
+    if (!window.confirm(body ? title + "\n\n" + body : title)) return;
+  }
   markWorking(act.id);
   const gen = viewGen;
   fetch("/api/actions", {

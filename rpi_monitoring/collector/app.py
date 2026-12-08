@@ -175,6 +175,18 @@ async def actions(request: Request):
         return JSONResponse({"error": "forbidden"}, status_code=403)
     body = await request.json()
     action = body.get("id")
+    if action in ("cam_audio", "cam_records"):
+        from fetch import pi_record
+        from checks import stamp_camera
+        with _lock:
+            snap = _cache.get("snap")
+        try:
+            status = pi_record(action, snap)
+        except Exception as exc:
+            return JSONResponse({"error": "camera", "detail": type(exc).__name__}, status_code=502)
+        with _lock:
+            stamp_camera(_cache.get("snap"), status)
+        return JSONResponse({"ok": True, "id": action, "camera": status})
     if action not in ("wake", "backup", "os_windows", "os_linux", "gpu_power", "cancel_shutdown"):
         return JSONResponse({"error": "unknown"}, status_code=400)
     # The GPU buttons must not wait on SSH. start() only marks the job and

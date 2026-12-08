@@ -255,7 +255,8 @@ func backRect() image.Rectangle  { return image.Rect(2, 2, 40, headerH) }
 func titleRect() image.Rectangle { return image.Rect(44, 2, W-48, headerH) }
 func pageRect() image.Rectangle  { return image.Rect(W-42, 2, W-4, headerH) }
 
-func cameraButton() image.Rectangle { return image.Rect(36, 112, W-36, 176) }
+func audioButton() image.Rectangle   { return image.Rect(8, 120, 154, 188) }
+func recordsButton() image.Rectangle { return image.Rect(166, 120, W-8, 188) }
 
 func confirmPanel() image.Rectangle { return image.Rect(4, headerH+6, W-4, H-1) }
 

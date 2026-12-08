@@ -11,6 +11,8 @@ import bisect
 import gc
 import json
 import os
+import queue
+import re
 import selectors
 import shlex
 import shutil
@@ -45,6 +47,8 @@ _rec_t0 = None
 _rec_timer = None
 _rec_err = None
 _rec_stopping = False
+_rec_kind = None  # "audio" or "av" while a clip is open
+_wav_path = None
 _rec_lock = threading.Lock()
 _cam = None
 _KEEP = 64 * 1024 * 1024  # leave room so a full card can still close the clip
@@ -463,7 +467,7 @@ def _idle_off():
 def _ask_stop():
     """Encoder thread must not call rec_off. rec_off joins that thread."""
     global _rec_stopping
-    if _rec_stopping or _rec_f is None:
+    if _rec_stopping or not _recording():
         return
     _rec_stopping = True
     threading.Thread(target=rec_off, daemon=True).start()
@@ -535,7 +539,7 @@ def _end_file():
 
 
 def cam_stop(force=False):
-    global _cam, _on, _mode
+    global _cam, _on, _mode, _rec_kind, _rec_t0, _rec_timer
     with _lock:
         if not force and _rec():
             return
@@ -545,37 +549,300 @@ def cam_stop(force=False):
     with _lock:
         if force:
             _end_file()
+            _wav_close()
+            _rec_kind = None
+            _rec_t0 = None
+            if _rec_timer:
+                _rec_timer.cancel()
+                _rec_timer = None
         _idle_off()
+    if force:
+        _mic.idle()
     _buf.frame = None
     print("[cam] stop", flush=True)
 
 
-def rec_begin():
-    global _rec_f, _rec_path, _rec_t0, _rec_timer, _rec_err
+def _wav_hdr(nbytes):
+    rate, ch, bits = 16000, 1, 16
+    block = ch * bits // 8
+    fmt = struct.pack("<HHIIHH", 1, ch, rate, rate * block, block, bits)
+    return b"RIFF" + struct.pack("<I", 36 + nbytes) + b"WAVEfmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", nbytes)
+
+
+class WavOut:
+    def __init__(self, path):
+        self.path = path
+        self.f = open(path, "wb", buffering=0)
+        self.n = 0
+        self.lock = threading.Lock()
+        self.f.write(_wav_hdr(0))
+
+    def write(self, data):
+        with self.lock:
+            if self.f is None:
+                return
+            self.f.write(data)
+            self.n += len(data)
+            if self.n // 32000 != (self.n - len(data)) // 32000:
+                self._patch(self.f)
+
+    def _patch(self, fh):
+        fh.flush()
+        here = fh.tell()
+        fh.seek(4)
+        fh.write(struct.pack("<I", 36 + self.n))
+        fh.seek(40)
+        fh.write(struct.pack("<I", self.n))
+        fh.seek(here)
+
+    def close(self):
+        with self.lock:
+            fh = self.f
+            self.f = None
+            n = self.n
+            if fh is None:
+                return
+            try:
+                self._patch(fh)
+            except OSError:
+                pass
+            _shut(fh)
+        if n == 0:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+
+
+def _mic_dev():
+    try:
+        out = subprocess.check_output(["arecord", "-l"], text=True, timeout=3, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = []
+    for line in out.splitlines():
+        m = re.match(r"card (\d+): .*\[([^\]]+)\], device (\d+):", line)
+        if m:
+            found.append((m.group(1), m.group(2), m.group(3)))
+    if not found:
+        return None
+    usb = [c for c in found if "bcm" not in c[1].lower() and "hdmi" not in c[1].lower()]
+    card, _name, dev = (usb or found)[0]
+    _mic_boost(card)
+    return "plughw:%s,%s" % (card, dev)
+
+
+def _mic_boost(card):
+    """Capture step 6 is +8.9 dB, about 2.8x. Step 0 is 0 dB and is where the USB mic boots."""
+    subprocess.run(
+        ["amixer", "-c", str(card), "cset", "numid=3", "6"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+    )
+
+
+class Mic:
+    """One arecord. Live listeners and the wav file share it."""
+
+    def __init__(self):
+        self.proc = None
+        self.run = False
+        self.wav = None
+        self.clients = []
+        self.lock = threading.Lock()
+
+    def ensure(self):
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return
+            dev = _mic_dev()
+            if not dev:
+                raise OSError("no mic")
+            try:
+                self.proc = subprocess.Popen(
+                    ["arecord", "-D", dev, "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+            except OSError as exc:
+                raise OSError("no mic") from exc
+            self.run = True
+            threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+
+    def _read(self, proc):
+        try:
+            while self.run and proc.stdout:
+                chunk = proc.stdout.read(3200)
+                if not chunk:
+                    break
+                self._fan(chunk)
+        finally:
+            self.run = False
+            if _recording():
+                _ask_stop()
+
+    def _fan(self, chunk):
+        with self.lock:
+            wav = self.wav
+            clients = list(self.clients)
+        if wav is not None:
+            try:
+                wav.write(chunk)
+            except OSError as exc:
+                print("[rec] wav", exc, flush=True)
+                if getattr(exc, "errno", None) == 28:
+                    global _rec_err
+                    _rec_err = "disk full"
+                _ask_stop()
+                return
+        for q in clients:
+            try:
+                q.put_nowait(chunk)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(chunk)
+                except queue.Full:
+                    pass
+
+    def add(self, q):
+        with self.lock:
+            self.clients.append(q)
+
+    def drop(self, q):
+        with self.lock:
+            if q in self.clients:
+                self.clients.remove(q)
+
+    def idle(self):
+        with self.lock:
+            if self.wav is not None or self.clients:
+                return
+            proc = self.proc
+            self.proc = None
+            self.run = False
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+_mic = Mic()
+
+
+def _recording():
+    return _rec_f is not None or _wav_path is not None
+
+
+def _wav_open(path):
+    global _wav_path
+    wav = WavOut(path)
+    with _mic.lock:
+        _mic.wav = wav
+    _wav_path = path
+
+
+def _wav_close():
+    global _wav_path
+    with _mic.lock:
+        wav = _mic.wav
+        _mic.wav = None
+    _wav_path = None
+    if wav is not None:
+        wav.close()
+
+
+def rec_start(kind):
+    global _rec_kind, _rec_t0, _rec_timer, _rec_err
+    if kind not in ("audio", "av"):
+        kind = "av"
+    if _recording():
+        rec_off()
     os.makedirs(CLIPS, exist_ok=True)
     if _disk_free() < _KEEP:
         _rec_err = "disk full"
         raise OSError(28, "No space left on device")
     _rec_err = None
-    path = os.path.join(CLIPS, datetime.now().strftime("clip_%Y%m%d_%H%M%S.mjpg"))
-    _rec_f, _rec_path, _rec_t0 = RecFile(path), path, time.time()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if kind == "av":
+        rec_begin(stamp)
+        try:
+            cam_start("record")
+        except Exception:
+            _end_file()
+            raise
+    else:
+        _rec_t0 = time.time()
+        _arm_cap()
+    try:
+        _wav_open(os.path.join(CLIPS, "clip_%s.wav" % stamp))
+        _mic.ensure()
+        time.sleep(0.2)
+        proc = _mic.proc
+        if proc is None or proc.poll() is not None:
+            raise OSError("no mic")
+    except Exception:
+        _wav_close()
+        _mic.idle()
+        if _rec() or _mode == "record":
+            rec_off()
+        else:
+            if _rec_timer:
+                _rec_timer.cancel()
+                _rec_timer = None
+            _rec_t0 = None
+        _rec_err = "no mic"
+        raise
+    _rec_kind = kind
+    print("[rec]", kind, "clip_%s" % stamp, flush=True)
+
+
+def _arm_cap():
+    global _rec_timer
+    if _rec_timer:
+        _rec_timer.cancel()
 
     def cap():
         rec_off()
-        print("[rec] 30 min")
+        print("[rec] 30 min", flush=True)
 
     _idle_off()
     _rec_timer = threading.Timer(1800, cap)
     _rec_timer.daemon = True
     _rec_timer.start()
+
+
+def rec_begin(stamp=None):
+    global _rec_f, _rec_path, _rec_t0, _rec_err
+    os.makedirs(CLIPS, exist_ok=True)
+    if _disk_free() < _KEEP:
+        _rec_err = "disk full"
+        raise OSError(28, "No space left on device")
+    _rec_err = None
+    if not stamp:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = os.path.join(CLIPS, "clip_%s.mjpg" % stamp)
+    _rec_f, _rec_path, _rec_t0 = RecFile(path), path, time.time()
+    _arm_cap()
     print("[rec]", path)
 
 
 def rec_off():
-    global _rec_stopping
+    global _rec_stopping, _rec_kind, _rec_t0, _rec_timer
     with _rec_lock:
+        _rec_stopping = True
         try:
-            if not _rec() and _mode != "record":
+            _wav_close()
+            video = _rec() or _mode == "record"
+            _rec_kind = None
+            if not video:
+                if _rec_timer:
+                    _rec_timer.cancel()
+                    _rec_timer = None
+                _rec_t0 = None
                 return
             enc = None
             if _cam and _cam.enc:
@@ -592,6 +859,7 @@ def rec_off():
             _later_stop()
         finally:
             _rec_stopping = False
+    _mic.idle()
 
 
 def _wait_jpeg(wait_s):
@@ -658,26 +926,46 @@ def _later_stop():
 
 
 def _status():
+    on = _recording()
+    path = _rec_path or _wav_path
     return {
-        "recording": _rec(),
-        "elapsed_s": int(time.time() - _rec_t0) if _rec_t0 else 0,
+        "recording": on,
+        "mode": _rec_kind if on else "",
+        "elapsed_s": int(time.time() - _rec_t0) if on and _rec_t0 else 0,
         "max_s": 1800,
         "size": f"{LIVE[0]}x{LIVE[1]}" if _rec() else None,
-        "file": os.path.basename(_rec_path) if _rec_path else None,
+        "file": os.path.basename(path) if path else None,
         "error": _rec_err,
     }
 
 
 def _clip(name):
-    if not name or "/" in name or "\\" in name or not name.endswith(".mjpg"):
+    if not name or "/" in name or "\\" in name:
+        return None
+    if not (name.endswith(".mjpg") or name.endswith(".wav")):
         return None
     p = os.path.realpath(os.path.join(CLIPS, name))
     return p if p.startswith(os.path.realpath(CLIPS) + os.sep) and os.path.isfile(p) else None
 
 
+def _open_stem(path):
+    return os.path.splitext(os.path.realpath(path))[0]
+
+
+def _clip_busy(path):
+    stem = _open_stem(path)
+    for open_path in (_rec_path, _wav_path):
+        if open_path and _open_stem(open_path) == stem:
+            return True
+    return False
+
+
 def _unlink_clip(path):
     os.unlink(path)
-    for extra in (path[:-5] + ".ts", path[:-5] + ".idx"):
+    stem, ext = os.path.splitext(path)
+    if ext != ".mjpg":
+        return
+    for extra in (stem + ".ts", stem + ".idx", stem + ".wav"):
         if os.path.isfile(extra):
             os.unlink(extra)
 
@@ -713,9 +1001,11 @@ def _stage_put(path):
     """Stream the clip to GPU staging in one SSH. Local files stay until sizes match."""
     _host, dest, _key = _stage_target()
     files = [path]
-    for extra in (path[:-5] + ".ts", path[:-5] + ".idx"):
-        if os.path.isfile(extra):
-            files.append(extra)
+    stem, ext = os.path.splitext(path)
+    if ext == ".mjpg":
+        for extra in (stem + ".ts", stem + ".idx", stem + ".wav"):
+            if os.path.isfile(extra):
+                files.append(extra)
     inc = dest + "/.incoming-" + str(os.getpid()) + "-" + os.path.basename(path)
     checks, moves = [], []
     for local in files:
@@ -1216,7 +1506,11 @@ class Handler(BaseHTTPRequestHandler):
             self._snap()
             return
         if path == "/record":
-            self._record(parse_qs(u.query).get("on", [None])[0])
+            q = parse_qs(u.query)
+            self._record(q.get("on", [None])[0], q.get("kind", [None])[0])
+            return
+        if path == "/audio":
+            self._audio()
             return
         if path == "/video_feed":
             self._feed()
@@ -1251,22 +1545,55 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, data, content_type)
 
-    def _record(self, on):
+    def _record(self, on, kind):
+        global _rec_err
         if on in ("1", "true", "on"):
-            if not _rec():
-                try:
-                    rec_begin()
-                except OSError as exc:
-                    print("[rec] start failed", exc, flush=True)
-                else:
-                    try:
-                        cam_start("record")
-                    except Exception as exc:
-                        print("[rec] start failed", exc, flush=True)
-                        cam_stop(True)
+            if kind not in ("audio", "av"):
+                kind = "av"
+            try:
+                if not (_recording() and _rec_kind == kind):
+                    rec_start(kind)
+            except Exception as exc:
+                print("[rec] start failed", exc, flush=True)
+                if not _rec_err:
+                    _rec_err = "no mic"
+            if not _recording():
+                self._json(_status(), 503)
+                return
         elif on in ("0", "false", "off"):
             rec_off()
         self._json(_status())
+
+    def _audio(self):
+        try:
+            _mic.ensure()
+        except OSError:
+            self._send(503, b"no mic", "text/plain")
+            return
+        q = queue.Queue(maxsize=8)
+        _mic.add(q)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header(*HDR)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(_wav_hdr(0x7FFFF000))
+            while True:
+                try:
+                    chunk = q.get(timeout=2)
+                except queue.Empty:
+                    proc = _mic.proc
+                    if proc is None or proc.poll() is not None:
+                        return
+                    continue
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+        finally:
+            _mic.drop(q)
+            _mic.idle()
 
     def _feed(self):
         global _nview
@@ -1315,11 +1642,17 @@ class Handler(BaseHTTPRequestHandler):
         cam_stop(True)
         rows = []
         if os.path.isdir(CLIPS):
-            for name in sorted(os.listdir(CLIPS), reverse=True):
-                if name.endswith(".mjpg"):
+            names = set(os.listdir(CLIPS))
+            for name in sorted(names, reverse=True):
+                if name.endswith(".wav") and (name[:-4] + ".mjpg") in names:
+                    continue
+                if name.endswith(".mjpg") or name.endswith(".wav"):
                     clip_path = os.path.join(CLIPS, name)
                     st = os.stat(clip_path)
-                    dur = _clip_seconds(clip_path)
+                    if name.endswith(".wav"):
+                        dur = max(0, st.st_size - 44) / 32000
+                    else:
+                        dur = _clip_seconds(clip_path)
                     dur_attr = f' data-d="{dur:.3f}"' if dur else ""
                     with _stage_lock:
                         busy = (_stage_jobs.get(name) or {}).get("state") == "uploading"
@@ -1340,7 +1673,7 @@ class Handler(BaseHTTPRequestHandler):
         if not path:
             self._send(404, b"not found", "text/plain")
             return
-        if _rec_path and os.path.realpath(_rec_path) == path:
+        if _clip_busy(path):
             self._send(409, b"recording", "text/plain")
             return
         _unlink_clip(path)
@@ -1361,7 +1694,7 @@ class Handler(BaseHTTPRequestHandler):
                 done = (_stage_jobs.get(name) or {}).get("state") == "ok"
             self._json({"state": "ok" if done else "missing"}, 200 if done else 404)
             return
-        if _rec_path and os.path.realpath(_rec_path) == path:
+        if _clip_busy(path):
             self._json({"state": "error", "error": "recording"}, 409)
             return
         with _stage_lock:
@@ -1397,7 +1730,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
             return
         self.send_response(200)
-        self.send_header("Content-Type", "video/x-motion-jpeg")
+        kind = "audio/wav" if path.endswith(".wav") else "video/x-motion-jpeg"
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(size))
         self.send_header("Content-Disposition", 'attachment; filename="%s"' % os.path.basename(path))
         self.send_header(*HDR)
@@ -1439,6 +1773,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    _mic_dev()
     if not _wait_encoder():
         sys.exit(f"[cam] {ENC_DEV} not usable")
     httpd = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)

@@ -28,3 +28,5 @@ func openHardware() (panel, touchDev, error) {
 
 func loadCal(a *App) {}
 func saveCal(a *App) {}
+
+func beep() {}

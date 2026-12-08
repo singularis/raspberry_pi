@@ -10,6 +10,7 @@
 <div id="top"><a class="btn" href="/">Live</a><span>Clips (camera off)</span></div>
 <div id="stage">
 <img id="p" alt="">
+<audio id="a" controls style="display:none;position:absolute;left:8px;right:8px;bottom:8px;z-index:3"></audio>
 <div id="scrub">
 <input id="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Seek">
 <div id="clock"><span id="cur">0:00</span><span id="end">0:00</span></div>
@@ -143,6 +144,19 @@ document.getElementById('list').onclick=function(e){
   var b=e.target.closest('button[data-f]');
   if(!b)return;
   file=b.getAttribute('data-f');
+  var snd=document.getElementById('a');
+  if(file&&file.slice(-4)==='.wav'){
+    document.getElementById('p').removeAttribute('src');
+    document.getElementById('scrub').className='';
+    stopTick();
+    snd.style.display='block';
+    snd.src='/download/'+encodeURIComponent(file);
+    snd.play();
+    return;
+  }
+  snd.pause();
+  snd.removeAttribute('src');
+  snd.style.display='none';
   dur=parseFloat(b.getAttribute('data-d'))||0;
   var scrub=document.getElementById('scrub');
   if(dur>0){

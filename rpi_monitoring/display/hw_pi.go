@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"sync"
 	"time"
 
 	"periph.io/x/conn/v3/gpio"
@@ -175,7 +176,39 @@ func openHardware() (panel, touchDev, error) {
 		// Edges were unused and woke a kernel thread. Keep the pin pulled up only.
 		_ = irq.In(gpio.PullUp, gpio.NoEdge)
 	}
+	initBeep()
 	return p, touchDev{spi: ts, irq: in, cal: hwCal}, nil
+}
+
+// GPIO5, physical pin 29. On 3.3V the module is quiet while the pin is high
+// and sounds while the pin is low.
+var (
+	beepPin gpio.PinOut
+	beepMu  sync.Mutex
+)
+
+func initBeep() {
+	pin := gpioreg.ByName("GPIO5")
+	if pin == nil {
+		return
+	}
+	_ = pin.Out(gpio.High)
+	beepPin = pin
+}
+
+func beep() {
+	if beepPin == nil {
+		return
+	}
+	if !beepMu.TryLock() {
+		return
+	}
+	go func() {
+		defer beepMu.Unlock()
+		_ = beepPin.Out(gpio.Low)
+		time.Sleep(60 * time.Millisecond)
+		_ = beepPin.Out(gpio.High)
+	}()
 }
 
 func calPath() string {

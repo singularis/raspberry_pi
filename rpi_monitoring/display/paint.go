@@ -107,22 +107,25 @@ func (a *App) stackCenter(c color.Color, y int, lines []stackLine) {
 }
 
 func (a *App) recording() bool {
-	if a.Snap == nil {
-		return false
+	return a.recMode() != ""
+}
+
+func (a *App) recWord() string {
+	switch a.recMode() {
+	case "audio":
+		return "AUD"
+	case "av":
+		return "REC"
+	default:
+		return ""
 	}
-	for _, t := range a.Snap.Tiles {
-		if t.Camera != nil && t.Camera.Recording {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *App) paintHome(ink color.Color) {
 	fill(a.Img, image.Rect(0, 0, W, statusH), color.RGBA{0, 0, 0, 255})
 	if a.Toast != "" {
 		r := image.Rect(4, 0, W-4, statusH)
-		if a.recording() {
+		if a.recMode() != "" {
 			r.Max.X = recRect().Min.X - 4
 		}
 		a.put(a.F.sans14, a.Toast, r, ink, true)
@@ -131,8 +134,8 @@ func (a *App) paintHome(ink color.Color) {
 		sum, sumCol := a.statusLine()
 		a.put(a.F.sans14, sum, statusSummaryRect(), sumCol, true)
 	}
-	if a.recording() {
-		a.put(a.F.sans14, "REC", recRect(), color.RGBA{255, 80, 80, 255}, true)
+	if word := a.recWord(); word != "" {
+		a.put(a.F.sans14, word, recRect(), color.RGBA{255, 80, 80, 255}, true)
 	}
 	if a.Toast == "" && a.Snap != nil && a.Snap.TempIn != "" {
 		tc := ink
@@ -560,16 +563,23 @@ func (a *App) paintCamera(ink color.Color) {
 	el := a.camElapsed()
 	mm, ss := el/60, el%60
 	a.put(a.F.mono48, fmt.Sprintf("%02d:%02d", mm, ss), image.Rect(8, headerH+6, W-8, headerH+78), ink, true)
-	btn := cameraButton()
-	label := "START"
-	bc := dayFill("ok")
-	if phase == "recording" || phase == "starting" {
-		label = "STOP"
-		bc = dayFill("crit")
+	kind := a.recMode()
+	if phase != "recording" && phase != "starting" {
+		kind = ""
 	}
-	fill(a.Img, btn, bc)
-	a.put(a.F.sans28, label, btn.Inset(4), color.RGBA{255, 255, 255, 255}, true)
+	a.camKey(audioButton(), "AUDIO", kind == "audio")
+	a.camKey(recordsButton(), "RECORDS", kind == "av")
 	a.paintLock()
+}
+
+func (a *App) camKey(r image.Rectangle, label string, on bool) {
+	bc := dayFill("ok")
+	if on {
+		bc = dayFill("crit")
+		label = "STOP"
+	}
+	fill(a.Img, r, bc)
+	a.put(a.F.sans20, label, r.Inset(4), color.RGBA{255, 255, 255, 255}, true)
 }
 
 func (a *App) paintSettings(ink color.Color) {
@@ -821,11 +831,18 @@ func (a *App) hit(x, y int) string {
 		if p.In(image.Rect(0, 0, 90, headerH)) {
 			return "back"
 		}
-		if p.In(cameraButton()) {
-			if t := a.cur(); t != nil && t.Camera != nil && t.Camera.Recording {
+		kind := a.recMode()
+		if p.In(audioButton()) {
+			if kind == "audio" {
 				return "stop"
 			}
-			return "start"
+			return "audio"
+		}
+		if p.In(recordsButton()) {
+			if kind == "av" {
+				return "stop"
+			}
+			return "records"
 		}
 	case scrDetail:
 		t := a.cur()
